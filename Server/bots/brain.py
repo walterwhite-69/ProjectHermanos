@@ -8,7 +8,6 @@ from .combat import (
     begin_reload,
     cancel_heal,
     cease_fire,
-    face_towards,
     fight,
     fire_while_moving,
     step_heal,
@@ -29,6 +28,9 @@ if TYPE_CHECKING:
 
 HEARD_ENGAGE_RANGE = 45.0
 UNARMED_BRAWL_RANGE = 7.0
+BRAWL_COMMIT_S = 1.5
+FIGHT_COMMIT_S = 2.5
+CATCH_UP_GAP = 12.0
 MAX_DT = 0.25
 
 
@@ -72,7 +74,8 @@ def _act(room: MatchRoom, p: Participant, mind: BotMind, contact: Contact | None
     engaging = contact is not None and _wants_fight(room, p, mind, contact)
     if engaging or not _is_socialising(room, mind):
         p.physx_pose = POSE_STANDING
-    if flee_bombs(room, p, mind, dt):
+    aiming = contact is not None and contact.visible
+    if flee_bombs(room, p, mind, dt, keep_facing=aiming):
         mind.tactic = ""
         cancel_heal(room, p, mind)
         fire_while_moving(room, p, mind, contact, dt)
@@ -80,9 +83,8 @@ def _act(room: MatchRoom, p: Participant, mind: BotMind, contact: Contact | None
     if pressed_by_zone(room, p, mind) and not _duel_in_range(p, contact):
         mind.tactic = ""
         cancel_heal(room, p, mind)
-        aim = contact if contact is not None and contact.visible else None
-        walk_to(room, p, mind, safe_goal(room, p, mind), dt)
-        fire_while_moving(room, p, mind, aim, dt)
+        walk_to(room, p, mind, safe_goal(room, p, mind), dt, keep_facing=aiming)
+        fire_while_moving(room, p, mind, contact if aiming else None, dt)
         return
     if step_rescue(room, p, mind, dt):
         mind.tactic = ""
@@ -108,12 +110,16 @@ def _wants_fight(room: MatchRoom, p: Participant, mind: BotMind, contact: Contac
     gap = flat_distance(p.pos, contact.pos)
     armed = any(rounds_left(room, p, did, uid) > 0 for _slot, did, uid in guns(p))
     if not armed:
-        return contact.visible and gap < UNARMED_BRAWL_RANGE
+        if contact.visible and gap < UNARMED_BRAWL_RANGE:
+            mind.engaged_until = room.elapsed + BRAWL_COMMIT_S
+        return room.elapsed < mind.engaged_until and gap < UNARMED_BRAWL_RANGE * 2.0
     if contact.visible:
-        return gap < mind.skill.view_range
-    if room.elapsed - mind.last_hurt < 4.0:
-        return True
-    return gap < HEARD_ENGAGE_RANGE and (contact.seen_directly or mind.style.push > 0.3)
+        wanted = gap < mind.skill.view_range
+    else:
+        wanted = gap < HEARD_ENGAGE_RANGE and (contact.seen_directly or mind.style.push > 0.3)
+    if wanted:
+        mind.engaged_until = room.elapsed + FIGHT_COMMIT_S
+    return room.elapsed < mind.engaged_until or room.elapsed - mind.last_hurt < 4.0
 
 
 def _live_peacefully(room: MatchRoom, p: Participant, mind: BotMind, dt: float) -> None:
@@ -122,24 +128,27 @@ def _live_peacefully(room: MatchRoom, p: Participant, mind: BotMind, dt: float) 
         return
     if p.hp < p.max_hp * 0.7 and now - mind.last_hurt > 2.0 and begin_heal(room, p, mind):
         return
-    if now - mind.last_hurt < 1.5 and mind.last_attacker in room.players:
-        attacker = room.players[mind.last_attacker]
-        face_towards(p, mind, attacker.pos[0], attacker.pos[2], dt)
     if _top_up_magazine(room, p, mind):
         return
     if step_social(room, p, mind):
         return
     ready = is_equipped_for_war(room, p)
     leader = mind.squad.leader()
-    trailing = leader is not None and leader is not p and flat_distance(p.pos, leader.pos) > (28.0 if ready else 60.0)
-    if not trailing and step_looting(room, p, mind, dt, 14.0 if ready else SCAN_RADIUS):
+    if leader is None or leader is p:
+        mind.trailing = False
+    else:
+        gap = flat_distance(p.pos, leader.pos)
+        mind.trailing = gap > (CATCH_UP_GAP if mind.trailing else 28.0 if ready else 60.0)
+    if mind.trailing:
+        release_claim(room, p, mind)
+    elif step_looting(room, p, mind, dt, 14.0 if ready else SCAN_RADIUS):
         return
     if follow_leader(room, p, mind, dt):
         return
     if room.zone.distance_to_safety(p.pos[0], p.pos[2]) > 0.0 and ready:
         walk_to(room, p, mind, safe_goal(room, p, mind), dt)
         return
-    if leader is None or leader is p or trailing:
+    if leader is None or leader is p or mind.trailing:
         roam(room, p, mind, dt)
 
 

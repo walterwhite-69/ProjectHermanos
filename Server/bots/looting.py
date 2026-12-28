@@ -18,6 +18,7 @@ from .common import (
     flat_distance,
 )
 from .nav import walk_to
+from .rotation import KEEP_ROTATING_S, spare_time
 from .weapons import CLASS_OF, guns, is_gun, value_of
 
 if TYPE_CHECKING:
@@ -83,6 +84,11 @@ def _appraise_gun(mind: BotMind, held: list[tuple[int, int, int]], did: int) -> 
     return (60.0 * gain, worst) if gain > 0.15 else (0.0, None)
 
 
+def has_time_for(room: MatchRoom, mind: BotMind, it: PickupItem) -> bool:
+    x, z = it.pos[0], it.pos[2]
+    return not room.zone.is_outside(x, z) and spare_time(room, mind, x, z) > KEEP_ROTATING_S
+
+
 def _choose_loot(room: MatchRoom, p: Participant, mind: BotMind, radius: float) -> int:
     now = room.elapsed
     best, best_score = 0, 0.35
@@ -94,7 +100,7 @@ def _choose_loot(room: MatchRoom, p: Participant, mind: BotMind, radius: float) 
         if room.brain.claims.get(it.unique_id, p.player_id) != p.player_id:
             continue
         need, _slot = appraise(room, p, mind, it.data_id)
-        if need <= 0.0 or room.zone.is_outside(it.pos[0], it.pos[2]):
+        if need <= 0.0 or not has_time_for(room, mind, it):
             continue
         if room.danger is not None and room.danger.contains(it.pos[0], it.pos[2]):
             continue
@@ -132,7 +138,7 @@ def step_looting(room: MatchRoom, p: Participant, mind: BotMind, dt: float, radi
         room.brain.claims[mind.loot_target] = p.player_id
         mind.loot_deadline = now + 5.0 + radius * 0.8
         it = room.pickups[mind.loot_target]
-    if now > mind.loot_deadline or mind.stuck >= 2:
+    if now > mind.loot_deadline or mind.stuck >= 2 or not has_time_for(room, mind, it):
         mind.stuck = 0
         _skip(room, p, mind)
         return False
@@ -157,16 +163,3 @@ def _collect(room: MatchRoom, p: Participant, mind: BotMind, it: PickupItem) -> 
     mind.loot_ready_at = room.elapsed + 0.35
     if need > 0.0:
         room.bot_collect(p, it, slot)
-
-
-def grab_nearby(room: MatchRoom, p: Participant, mind: BotMind, radius: float) -> None:
-    if room.elapsed < mind.next_loot_scan:
-        return
-    mind.next_loot_scan = room.elapsed + 0.8
-    for it in room.pickups.near(p.pos[0], p.pos[2], radius):
-        if it.bounty_owner not in (0, p.player_id):
-            continue
-        need, slot = appraise(room, p, mind, it.data_id)
-        if need > 0.0:
-            room.bot_collect(p, it, slot)
-            return

@@ -14,16 +14,31 @@ if TYPE_CHECKING:
 
 FOLLOW_GAP = 14.0
 HUMAN_GAP = 10.0
+KEEP_ROTATING_S = 15.0
+EDGE_MARGIN = 25.0
+SETTLE_DEPTH = 6.0
+
+
+def spare_time(room: MatchRoom, mind: BotMind, x: float, z: float) -> float:
+    gap = room.zone.distance_to_safety(x, z)
+    if gap <= 0.0:
+        return math.inf
+    return room.zone.time_left(room.elapsed) - gap / DASH_SPEED * 1.4 - mind.skill.rotate_margin
 
 
 def pressed_by_zone(room: MatchRoom, p: Participant, mind: BotMind) -> bool:
     zone = room.zone
-    if zone.is_outside(p.pos[0], p.pos[2]):
-        return True
-    gap = zone.distance_to_safety(p.pos[0], p.pos[2])
-    if gap <= 0.0:
-        return False
-    return zone.time_left(room.elapsed) < gap / DASH_SPEED * 1.4 + mind.skill.rotate_margin
+    x, z = p.pos[0], p.pos[2]
+    if zone.is_outside(x, z):
+        mind.rotating = True
+    elif zone.distance_to_safety(x, z) <= (-SETTLE_DEPTH if mind.rotating else 0.0):
+        mind.rotating = False
+    else:
+        spare = spare_time(room, mind, x, z)
+        inside = zone.outer_radius - math.hypot(x - zone.outer_center[0], z - zone.outer_center[1])
+        settling = spare == math.inf or spare < KEEP_ROTATING_S or inside < EDGE_MARGIN
+        mind.rotating = spare < 0.0 or (mind.rotating and settling)
+    return mind.rotating
 
 
 def safe_goal(room: MatchRoom, p: Participant, mind: BotMind) -> tuple[float, float]:
@@ -38,7 +53,7 @@ def safe_goal(room: MatchRoom, p: Participant, mind: BotMind) -> tuple[float, fl
     return mind.zone_goal
 
 
-def flee_bombs(room: MatchRoom, p: Participant, mind: BotMind, dt: float) -> bool:
+def flee_bombs(room: MatchRoom, p: Participant, mind: BotMind, dt: float, *, keep_facing: bool) -> bool:
     danger = room.danger
     if danger is None or not danger.contains(p.pos[0], p.pos[2], 2.0):
         mind.shelter = None
@@ -49,7 +64,7 @@ def flee_bombs(room: MatchRoom, p: Participant, mind: BotMind, dt: float) -> boo
     if mind.shelter is None or mind.stuck >= 2:
         mind.stuck = 0
         mind.shelter = _find_shelter(room, p, danger)
-    return not walk_to(room, p, mind, mind.shelter, dt)
+    return not walk_to(room, p, mind, mind.shelter, dt, keep_facing=keep_facing)
 
 
 def _find_shelter(room: MatchRoom, p: Participant, danger) -> tuple[float, float]:

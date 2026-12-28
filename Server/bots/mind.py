@@ -79,6 +79,7 @@ class BotMind:
     loot_ready_at: float = 0.0
     loot_deadline: float = 0.0
     next_loot_scan: float = 0.0
+    next_missile_t: float = 0.0
     skipped_loot: dict[int, float] = field(default_factory=dict)
     roam_goal: tuple[float, float] | None = None
     roam_until: float = 0.0
@@ -86,6 +87,9 @@ class BotMind:
     zone_goal_stage: int = -1
     shelter: tuple[float, float] | None = None
     following: bool = False
+    trailing: bool = False
+    rotating: bool = False
+    engaged_until: float = 0.0
     crouch_until: float = 0.0
     next_social: float = 0.0
     emote_until: float = 0.0

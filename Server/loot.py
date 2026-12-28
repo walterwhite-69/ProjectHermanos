@@ -36,7 +36,6 @@ ATTACHMENTS_BY_TIER = (
     (502, 512, 522, 533, 534, 542),
     (503, 504, 513, 523, 524, 535, 536, 537, 543),
 )
-SPEED_ITEMS = (1201, 303, 306, 705, 1401, 514, 515, 524, 537)
 
 
 @dataclass(frozen=True)
@@ -194,6 +193,3 @@ class LootGenerator:
 
     def resupply(self) -> list[tuple[int, int]]:
         return [item for category in ("weapon", "armor", "heal", "gloo") for item in self.roll(category, KIND_QUALITY[ROOF])]
-
-    def speed_item(self) -> tuple[int, int]:
-        return self._pick(SPEED_ITEMS), 1

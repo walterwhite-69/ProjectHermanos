@@ -16,6 +16,7 @@ from typing import Callable
 import zlib
 
 import bot as bot_ai
+import carparts
 import companions
 import drones
 import loadouts
@@ -124,6 +125,19 @@ RUDP_SYNC_ACTIVE_SKILL_STATE = 237
 UDP_UAV_STATE_SYNC = 1005
 RUDP_SWITCH_ATTACHMENT = 165
 RUDP_SYNC_INVENTORY_INFO = 166
+RUDP_VEHICLE_CHANGE_SHAPE = 169
+RUDP_VEHICLE_INIT_INVENTORY = 170
+RUDP_VEHICLE_SYNC_INVENTORY = 171
+RUDP_VEHICLE_PICKUP_INVENTORY = 172
+RUDP_VEHICLE_DROP_INVENTORY = 173
+RUDP_VEHICLE_EQUIPMENT_CHANGED = 174
+RUDP_VEHICLE_USE_INVENTORY = 175
+RUDP_VEHICLE_TRYUSE_INVENTORY = 176
+RUDP_VEHICLE_CANCELUSE_INVENTORY = 177
+RUDP_VEHICLE_PICKUP_SOUND = 197
+RUDP_MISSILE_FIRE = 207
+RUDP_MISSILE_STATE_SYNC = 208
+RUDP_MISSILE_EXPLODE = 209
 RUDP_VEHICLE_CHANGE_SEAT = 179
 RUDP_VEHICLE_ASK_CHANGE_SEAT = 181
 RUDP_VEHICLE_CONFIRM_CHANGE_SEAT = 182
@@ -272,6 +286,7 @@ CONTAINER_DEADBOX = 2
 CONTAINER_AIRDROP = 3
 CONTAINER_TREASURE = 4
 CONTAINER_CAREPACKAGE = 5
+CONTAINER_INSTANT = 6
 CONTAINER_MUSHROOM = 7
 
 AI_BOT = 1
@@ -295,6 +310,10 @@ SLOT_TACTICAL = 10
 SLOT_CAMOUFLAGE = 11
 SLOT_GLOO = 12
 SLOT_LANDMINE = 13
+
+DROP_BY_USER = 0
+DROP_BAG_IS_FULL = 1
+DROP_BROKEN = 2
 
 FLOAT_PACK_FACTOR = 100.0
 FLOAT_PACK_FACTOR_ERR = 0.001
@@ -466,6 +485,13 @@ ACTION_END = 2
 ACTION_USE_MEDKIT = 1
 MAX_CLIP = 250
 GLOO_WALL = 1201
+LANDMINE = 1401
+LANDMINE_ARM_S = 3.0
+LANDMINE_TRIGGER_RADIUS = 2.0
+LANDMINE_FUSE_S = 0.75
+LANDMINE_LIFE_S = 1000.0
+LANDMINE_HP = 20
+LANDMINE_GONE = 1
 SPECTATOR_TEAM_ID = 200
 WEAPON_TYPES = {
     **dict.fromkeys((2, 6, 11, 12, 14, 18, 19, 24, 26, 28, 30), 0),
@@ -506,13 +532,22 @@ POISON_DAMAGE = 5
 ATTACHMENT_ROWS_PER_MESSAGE = 10
 AIRDROP_CONTAINERS = {AIRDROP_NORMAL: CONTAINER_AIRDROP, AIRDROP_PACKAGE: CONTAINER_CAREPACKAGE}
 ZOMBIE_SENSE_RANGE = 90.0
+ZOMBIE_REACH = 1.6
+ZOMBIE_REACH_CAR = 3.2
+ZOMBIE_REACH_SLACK = 0.7
+ZOMBIE_ATTACK_EVERY_S = 1.6
+ZOMBIE_DROPS = ("weapon", "weapon", "ammo", "armor", "bag", "attachment", "heal", "throwable", "gloo")
 PET_SYNC_RANGE = 90.0
 MAX_SYNCED_PETS = 24
 FIRE_AUDIBLE_RANGE = 260.0
 
 VEHICLE_ONBOARD = 1
 SPEED_START_WEAPON = 12
-SPEED_VEHICLES = (112, 113, 114, 117, 118)
+DEATH_RACE_CAR = 115
+ROADSTER = 118
+CAR_PICKUP_REACH = 15.0
+PART_RESPAWN_S = 75.0
+PART_RESPAWN_ZOMBIE_S = 90.0
 
 
 @dataclass(frozen=True)
@@ -561,6 +596,12 @@ GAMEPLAY_HANDLERS: dict[int, tuple[str, int, bool]] = {
     RUDP_SWITCH_ATTACHMENT: ("_on_switch_attachment", 16, True),
     RUDP_GETON_VEHICLE: ("_on_get_on_vehicle", 3, True),
     RUDP_GETOFF_VEHICLE: ("_on_get_off_vehicle", 14, True),
+    RUDP_VEHICLE_CHANGE_SHAPE: ("_on_vehicle_shape", 3, True),
+    RUDP_VEHICLE_PICKUP_INVENTORY: ("_on_car_pickup", 10, True),
+    RUDP_VEHICLE_TRYUSE_INVENTORY: ("_on_car_try_use", 12, True),
+    RUDP_VEHICLE_CANCELUSE_INVENTORY: ("_on_car_cancel_use", 4, True),
+    RUDP_VEHICLE_USE_INVENTORY: ("_on_car_use", 12, True),
+    RUDP_MISSILE_FIRE: ("_on_missile_fire", 46, True),
     RUDP_VEHICLE_ASK_CHANGE_SEAT: ("_on_ask_seat", 1, True),
     RUDP_VEHICLE_CONFIRM_CHANGE_SEAT: ("_on_confirm_seat", 2, True),
     RUDP_VEHICLE_CHANGE_PARACHUTE_STATE: ("_on_vehicle_parachute", 3, True),
@@ -1746,6 +1787,37 @@ def encode_vehicle_states(
     return w.bytes()
 
 
+def write_car_kit(w: BinWriter, vehicle_id: int, rows: list[tuple[int, int, int, int, int]]) -> None:
+    w.u16(vehicle_id)
+    w.i32(len(rows))
+    for slot, data_id, uid, count, cooldown_ms in rows:
+        w.u8(slot)
+        w.u32(data_id)
+        w.u32(uid)
+        w.u32(count)
+        w.u32(cooldown_ms)
+
+
+def encode_missile_states(
+    rows: list[tuple[int, int, int, int, float, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]],
+    tick: int,
+) -> bytes:
+    w = BinWriter()
+    w.i32(len(rows))
+    for missile_id, state, target_id, target_type, life_s, pos, facing, velocity in rows:
+        w.u32(missile_id)
+        w.u16(carparts.MISSILE_CONFIG_ID)
+        w.u8(state)
+        w.u32(target_id)
+        w.u8(target_type)
+        w.f32(life_s)
+        w.vec3_pos(*pos)
+        w.vec3(*facing)
+        w.vec3(*velocity)
+    w.u32(tick)
+    return w.bytes()
+
+
 def encode_safe_zone_span(span: ZoneSpan) -> bytes:
     return encode_safe_zone_changed(
         span.stage,
@@ -1937,7 +2009,7 @@ class BattleConfig:
             r1 = max(650, radius // 2)
             zones = [(150, 180, radius, r1), (90, 120, r1, 320), (75, 90, 320, 150), (60, 70, 150, 60), (45, 50, 60, 0)]
 
-        play_radius = radius * 1.05 if is_rush else radius
+        play_radius = radius * 0.97 if is_rush else radius
         loot_points = [p for p in terrain.loot_points if math.hypot(p[2] - cx, p[4] - cz) <= play_radius]
         vehicle_points = [p for p in terrain.vehicle_points if math.hypot(p[0] - cx, p[2] - cz) <= play_radius]
         landing_points = [p for p in terrain.yard_points if math.hypot(p[0] - cx, p[2] - cz) <= play_radius]
@@ -2085,6 +2157,12 @@ class Participant:
     def equipped(self, slot: int) -> int:
         return next((d for s, d, _ in self.equipments if s == slot), 0)
 
+    def worn_uid(self, slot: int) -> int:
+        return next((u for s, _, u in self.equipments if s == slot), 0)
+
+    def slot_of(self, uid: int) -> int | None:
+        return next((s for s, _, u in self.equipments if u == uid), None)
+
     def count_item(self, data_id: int) -> int:
         return sum(c for d, c, _ in self.inventory.values() if d == data_id)
 
@@ -2097,6 +2175,7 @@ class Participant:
             taken += use
             if use >= cnt:
                 del self.inventory[uid]
+                self.equipments = [e for e in self.equipments if e[2] != uid]
             else:
                 self.inventory[uid] = (did, cnt - use, rtv)
         return taken
@@ -2115,6 +2194,16 @@ class PickupItem:
 
 
 @dataclass
+class Landmine:
+    mine_id: int
+    owner: Participant
+    pos: tuple[float, float, float]
+    armed_at: float
+    hp: int = LANDMINE_HP
+    stepped_on_at: float | None = None
+
+
+@dataclass
 class VehicleEntity:
     vehicle_id: int
     rep_id: int
@@ -2129,6 +2218,7 @@ class VehicleEntity:
     driving_op: int = 0
     parachute_state: int = 0
     moved: bool = False
+    kit: carparts.CarKit = field(default_factory=carparts.CarKit)
 
     @property
     def capacity(self) -> int:
@@ -2156,6 +2246,12 @@ class ZombieEntity:
     next_attack_t: float = 0.0
     path: list[tuple[float, float]] = field(default_factory=list)
     path_id: int = 0
+    strike_at: float | None = None
+
+    @property
+    def facing(self) -> tuple[float, float, float]:
+        yaw = math.radians(self.rot_y)
+        return math.sin(yaw), 0.0, math.cos(yaw)
 
 
 @dataclass
@@ -2244,7 +2340,10 @@ class MatchRoom:
         self.zombies: dict[int, ZombieEntity] = {}
         self.icewalls: dict[int, dict] = {}
         self.projectiles: list[dict] = []
-        self.landmines: dict[int, dict] = {}
+        self.landmines: dict[int, Landmine] = {}
+        self.missiles: dict[int, carparts.Missile] = {}
+        self.part_spots: set[tuple[float, float]] = set()
+        self.part_respawns: list[tuple[float, float, float]] = []
         self.airdrops: dict[int, dict] = {}
         self.bonfires: dict[int, loadouts.Bonfire] = {}
         self.treasures: dict[int, loadouts.Treasure] = {}
@@ -2256,7 +2355,9 @@ class MatchRoom:
         self.drum_hp: dict[int, int] = {}
 
         self.elapsed = 0.0
-        self.zone = SafeZone(self.spec["zones"], self.spec["center"], self.terrain)
+        self.zone = SafeZone(
+            self.spec["zones"], self.spec["center"], self.terrain, closed_from_start=self.spec["is_rush"],
+        )
         self.danger: DangerZone | None = None
         self.next_time_sync_t = 0.0
         self.pets: dict[int, companions.Companion] = {}
@@ -2267,7 +2368,6 @@ class MatchRoom:
         self.next_bomb_t = random.uniform(95.0, 140.0)
         self.next_ep_t = 1.0
         self.next_zombie_wave_t = 25.0
-        self.next_speed_item_t = 30.0
 
         self._init_participants(bots)
         if self.room_type == ROOM_BATTLE:
@@ -2438,14 +2538,15 @@ class MatchRoom:
     def _spawn_vehicles(self) -> None:
         if self.spec["is_speed"]:
             for idx, p in enumerate(sorted(self.players.values(), key=lambda q: q.is_bot), start=1):
-                v = self._add_vehicle(idx, SPEED_VEHICLES[idx % len(SPEED_VEHICLES)], list(p.pos), yaw_to_quat(0.0))
+                v = self._add_vehicle(idx, DEATH_RACE_CAR, list(p.pos), yaw_to_quat(0.0))
                 v.seats[p.player_id] = 0
                 v.parachute_state = VEHICLE_ONBOARD
                 p.vehicle_id = v.vehicle_id
                 p.vehicle_data_id = v.data_id
             return
         limit = 35 if self.spec["is_rush"] else (80 if self.spec["is_azores"] else 90)
-        data_ids = list(VEHICLE_SPECS)
+        has_roadster = self.game_mode in (GAMEMODE_BATTLEROYALE, GAMEMODE_ZOMBIEGROUND)
+        data_ids = [did for did in VEHICLE_SPECS if has_roadster or did != ROADSTER]
         for idx, (x, z) in enumerate(self._vehicle_spots(limit), start=1):
             data_id = data_ids[idx % len(data_ids)]
             pos, quat = self.vehicle_pose(data_id, x, z, random.uniform(0.0, 360.0))
@@ -2498,7 +2599,8 @@ class MatchRoom:
         if self.spec["is_speed"]:
             for x, _y, z in random.sample(self.spec["vehicle_points"], min(220, len(self.spec["vehicle_points"]))):
                 pos = (x, self.terrain.ground(x, z), z)
-                self._add_container(len(self.containers) + 1, CONTAINER_NORMAL, pos, [self.cfg.loot.speed_item()])
+                self._add_container(len(self.containers) + 1, CONTAINER_INSTANT, pos, [carparts.random_part()])
+                self.part_spots.add((x, z))
             return
         for spot in self.cfg.loot.spread(self.spec["loot_points"], self.spec["loot_limit"]):
             self._add_container(len(self.containers) + 1, CONTAINER_NORMAL, spot.pos, spot.items)
@@ -2884,6 +2986,7 @@ class MatchRoom:
         ]
         for i in range(0, len(rows), 20):
             peer.send_msg(RUDP_INIT_VEHICLE_STATE, encode_init_vehicles(rows[i:i + 20]))
+        self._send_car_kits(peer)
         peer.send_server_time(self.tick_50hz(), reliable=True)
         peer.send_msg(RUDP_SAFE_ZONE_CHANGE, encode_safe_zone_span(self.zone.span()))
         if self.danger is not None:
@@ -2911,7 +3014,7 @@ class MatchRoom:
             peer.send_msg(RUDP_PET_CREATE_BATCH, pw.bytes())
 
         z_rows = [
-            (z.ai_id, tuple(z.pos), (0.0, z.rot_y, 0.0), z.ai_type, PHYSX_WALKING, 99)
+            (z.ai_id, tuple(z.pos), z.facing, z.ai_type, PHYSX_WALKING, 99)
             for z in self.zombies.values() if z.alive
         ]
         if z_rows:
@@ -3101,7 +3204,7 @@ class MatchRoom:
         elif target_id in self.icewalls:
             self.damage_icewall(target_id, dmg)
         elif target_id in self.landmines:
-            self._remove_landmine(target_id, 1)
+            self._damage_landmine(self.landmines[target_id], dmg)
         elif target_id in self.vehicles:
             self._show_damage(peer, human.player_id, target_id, dmg, HIT_VEHICLE, weapon_did)
             self.damage_vehicle(self.vehicles[target_id], dmg, human, weapon_did)
@@ -3147,18 +3250,19 @@ class MatchRoom:
                 self._eat_mushroom(human, it.data_id)
             return
         slot = self._choose_pickup_slot(human, it.data_id)
-        if slot is None and not self._has_bag_room(human, it):
+        if slot is None and not self._has_bag_room(human, it.data_id, it.count):
             return
         if not self.pick_up(human, it):
             return
-        if slot is not None:
-            self._swap_out(peer, human, slot)
-            human.inventory[it.unique_id] = (it.data_id, it.count, it.runtime_value)
-            self._send_item(human, it.unique_id)
-        else:
+        if slot is None:
             self._send_item(human, self._stack_item(human, it))
-        if slot is not None:
-            self._equip_item(human, slot, it.unique_id, it.data_id, it.runtime_value)
+            return
+        replaced = human.worn_uid(slot)
+        human.inventory[it.unique_id] = (it.data_id, it.count, it.runtime_value)
+        self._send_item(human, it.unique_id)
+        self._equip_item(human, slot, it.unique_id, it.data_id, it.runtime_value)
+        if human.inventory.get(replaced, (1,))[0] != 1:
+            self._put_down(peer, human, replaced)
 
     def _send_item(self, human: Participant, uid: int) -> None:
         peer = self.peers.get(human.user_id)
@@ -3184,42 +3288,37 @@ class MatchRoom:
         held = next((s for s, _, u in human.equipments if u == human.item_on_hand), SLOT_WEAPON_P1)
         return held if held in (SLOT_WEAPON_P1, SLOT_WEAPON_P2) else SLOT_WEAPON_P1
 
-    def _has_bag_room(self, human: Participant, it: PickupItem) -> bool:
-        weight = _item_weight(it.data_id)
+    def _has_bag_room(self, human: Participant, data_id: int, count: int) -> bool:
+        weight = _item_weight(data_id)
         if weight <= 0 or self.spec["is_speed"]:
             return True
         capacity = 150 + BAG_EXTRA_CAPACITY.get(human.equipped(SLOT_BAG), 0)
         carried = sum(_item_weight(d) * c for d, c, _ in human.inventory.values())
-        return carried + weight * it.count <= capacity
+        return carried + weight * count <= capacity
 
-    def _swap_out(self, peer: PeerTransport, human: Participant, slot: int) -> None:
-        old = next(((d, u) for s, d, u in human.equipments if s == slot and d > 1), None)
-        if old is None:
-            return
-        did, uid = old
-        _did, cnt, rtv = human.inventory.pop(uid, (did, 1, 0))
-        if slot == SLOT_VEST:
-            rtv = human.vest_durability
-        elif slot == SLOT_HELMET:
-            rtv = human.helmet_durability
-        human.equipments = [e for e in human.equipments if e[2] != uid]
+    def _put_down(self, peer: PeerTransport, human: Participant, uid: int) -> None:
+        self._detach_all(peer, human, uid)
+        did, count, value = human.inventory.pop(uid)
         self._confirm_left(peer, uid, 0)
-        self._detach_all(human, uid)
-        self._place_drop(PickupItem(uid, did, cnt, tuple(human.pos), runtime_value=max(0, rtv)))
+        self._place_drop(PickupItem(uid, did, count, tuple(human.pos), runtime_value=max(0, value)))
 
-    def _confirm_left(self, peer: PeerTransport, uid: int, left: int) -> None:
+    def _confirm_left(self, peer: PeerTransport, uid: int, left: int, reason: int = DROP_BY_USER) -> None:
         dw = BinWriter()
         dw.u32(uid)
         dw.u32(left)
-        dw.u8(0)
+        dw.u8(reason)
         peer.send_msg(RUDP_DROP_INVENTORY, dw.bytes())
 
-    def _detach_all(self, human: Participant, weapon_uid: int) -> None:
-        for uid, did, cnt, owner_uid in list(human.attachments):
-            if owner_uid == weapon_uid:
-                human.attachments.remove((uid, did, cnt, owner_uid))
-                human.inventory[uid] = (did, cnt, 0)
-                self._send_item(human, uid)
+    def _detach_all(self, peer: PeerTransport, human: Participant, weapon_uid: int) -> None:
+        for entry in [a for a in human.attachments if a[3] == weapon_uid]:
+            uid, did, count, _owner_uid = entry
+            human.attachments.remove(entry)
+            self._broadcast_attachment(human, weapon_uid, (did, uid), (0, 0), False, False)
+            if self._has_bag_room(human, did, count):
+                human.inventory[uid] = (did, count, 0)
+            else:
+                self._confirm_left(peer, uid, 0, DROP_BAG_IS_FULL)
+                self._place_drop(PickupItem(uid, did, count, tuple(human.pos)))
 
     def _on_drop(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
         uid = r.u32()
@@ -3228,78 +3327,115 @@ class MatchRoom:
             return
         did, held, rtv = human.inventory[uid]
         count = min(count, held)
-        if did == 1 or count <= 0:
+        if did == 1 or did in loadouts.UNDROPPABLE or count <= 0:
             return
-        drop_uid = uid
         if count >= held:
-            worn = next((s for s, _, u in human.equipments if u == uid), None)
-            if worn is not None:
-                self._swap_out(peer, human, worn)
-                self._broadcast_unequip(human, worn, uid)
-                self._refill_button(human, worn, uid)
-                return
-            del human.inventory[uid]
-        else:
-            human.inventory[uid] = (did, held - count, rtv)
-            drop_uid = self._alloc_uid()
-        self._confirm_left(peer, uid, max(0, held - count))
-        self._place_drop(PickupItem(drop_uid, did, count, tuple(human.pos), runtime_value=rtv))
+            slot = human.slot_of(uid)
+            if slot is not None:
+                self._clear_slot(human, slot)
+            self._put_down(peer, human, uid)
+            if slot is not None:
+                self._refill_button(human, slot)
+            return
+        human.inventory[uid] = (did, held - count, rtv)
+        self._confirm_left(peer, uid, held - count)
+        self._place_drop(PickupItem(self._alloc_uid(), did, count, tuple(human.pos), runtime_value=rtv))
 
     def _on_equip(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
         slot = r.u8()
         uid = r.u32()
-        if uid in human.inventory:
-            did, _, rtv = human.inventory[uid]
-            self._equip_item(human, slot, uid, did, rtv)
+        did, _count, value = human.inventory.get(uid, (0, 0, 0))
+        source = human.slot_of(uid)
+        if slot not in self._slots_for(did) or source == slot:
+            return
+        displaced = human.worn_uid(slot)
+        if source is not None:
+            human.equipments = [e for e in human.equipments if e[2] != uid]
+        self._equip_item(human, slot, uid, did, value)
+        if source is None:
+            return
+        if displaced:
+            moved, _count, value = human.inventory[displaced]
+            self._equip_item(human, source, displaced, moved, value)
+        else:
+            self._announce_equipment(human, source, uid, 0, did, 0)
+
+    def _slots_for(self, data_id: int) -> tuple[int, ...]:
+        slot = ARMOR_SLOTS.get(data_id, BUTTON_SLOTS.get(data_id))
+        if slot is not None:
+            return (slot,)
+        if data_id not in WEAPON_META:
+            return ()
+        if data_id in SIDEARMS:
+            return (SLOT_WEAPON_S1,)
+        if data_id in BARE_HANDS:
+            return (SLOT_WEAPON_M1,)
+        return (SLOT_WEAPON_P1, SLOT_WEAPON_P2)
 
     def _on_unequip(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
-        slot = r.u8()
-        uid = next((u for s, _, u in human.equipments if s == slot), 0)
-        human.equipments = [e for e in human.equipments if e[0] != slot]
-        self._broadcast_unequip(human, slot, uid)
+        self._clear_slot(human, r.u8())
 
-    def _broadcast_unequip(self, human: Participant, slot: int, old_uid: int) -> None:
+    def _clear_slot(self, p: Participant, slot: int) -> None:
+        uid, did = p.worn_uid(slot), p.equipped(slot)
+        if did <= 1:
+            return
+        if slot == SLOT_WEAPON_M1:
+            fists = next((u for u, (d, _, _) in p.inventory.items() if d == 1), 0)
+            if fists:
+                self._equip_item(p, slot, fists, 1, 0)
+                return
+        self._keep_durability(p, slot)
+        p.equipments = [e for e in p.equipments if e[0] != slot]
+        self._announce_equipment(p, slot, uid, 0, did, 0)
+        if slot == SLOT_VEST:
+            p.vest_durability = 0
+        elif slot == SLOT_HELMET:
+            p.helmet_durability = 0
+        if p.item_on_hand == uid:
+            self.hold_item(p, next((p.worn_uid(s) for s in WEAPON_SLOTS if p.worn_uid(s)), uid))
+
+    def _keep_durability(self, p: Participant, slot: int) -> None:
+        left = {SLOT_VEST: p.vest_durability, SLOT_HELMET: p.helmet_durability}.get(slot)
+        uid = p.worn_uid(slot)
+        if left is not None and uid in p.inventory:
+            did, count, _value = p.inventory[uid]
+            p.inventory[uid] = (did, count, left)
+
+    def _announce_equipment(self, p: Participant, slot: int, old_uid: int, uid: int, data_id: int, value: int) -> None:
         ew = BinWriter()
-        ew.u32(human.player_id)
+        ew.u32(p.player_id)
         ew.u8(slot)
         ew.u32(old_uid)
-        ew.u32(0)
-        ew.u32(0)
-        ew.u32(0)
+        ew.u32(uid)
+        ew.u32(data_id)
+        ew.u32(value)
         self._broadcast_rudp(RUDP_EQUIPMENT_CHANGED, ew.bytes())
-        if slot == SLOT_VEST:
-            human.vest_durability = 0
-        elif slot == SLOT_HELMET:
-            human.helmet_durability = 0
 
     def _on_change_hand(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
         r.u32()
         self.hold_item(human, r.u32())
 
-    def _consume(self, human: Participant, uid: int, count: int) -> None:
-        did, held, rtv = human.inventory[uid]
+    def _spend(self, peer: PeerTransport, human: Participant, uid: int, count: int = 1, *, counted_by_client: bool = False) -> None:
+        did, held, value = human.inventory[uid]
         left = max(0, held - count)
         if left:
-            human.inventory[uid] = (did, left, rtv)
+            human.inventory[uid] = (did, left, value)
+            if not counted_by_client:
+                self._confirm_left(peer, uid, left)
             return
-        del human.inventory[uid]
-        slot = next((s for s, _, u in human.equipments if u == uid), None)
+        slot = human.slot_of(uid)
         if slot is not None:
-            human.equipments = [e for e in human.equipments if e[2] != uid]
-            self._refill_button(human, slot, uid)
+            self._clear_slot(human, slot)
+        del human.inventory[uid]
+        self._confirm_left(peer, uid, 0)
+        if slot is not None:
+            self._refill_button(human, slot)
 
-    def _spend(self, peer: PeerTransport, human: Participant, uid: int) -> None:
-        left = human.inventory[uid][1] - 1
-        self._confirm_left(peer, uid, max(0, left))
-        self._consume(human, uid, 1)
-
-    def _refill_button(self, human: Participant, slot: int, old_uid: int) -> None:
-        spare = next(((u, d, rtv) for u, (d, _, rtv) in human.inventory.items() if BUTTON_SLOTS.get(d) == slot), None)
+    def _refill_button(self, human: Participant, slot: int) -> None:
+        spare = next(((u, d, value) for u, (d, _, value) in human.inventory.items() if BUTTON_SLOTS.get(d) == slot), None)
         if spare is not None:
-            uid, did, rtv = spare
-            self._equip_item(human, slot, uid, did, rtv)
-        else:
-            self._broadcast_unequip(human, slot, old_uid)
+            uid, did, value = spare
+            self._equip_item(human, slot, uid, did, value)
 
     def _on_try_use(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
         uid = r.u32()
@@ -3350,14 +3486,17 @@ class MatchRoom:
         elif did == ARMOR_UPGRADE_KIT:
             if not self._upgrade_vest(human):
                 return
-        elif did == 1401:
-            x, _y, z = human.pos
-            self._add_landmine(human, self._alloc_uid(), (x, self.terrain.ground(x, z), z))
+        elif did == LANDMINE:
+            if not human.fighting_fit or human.vehicle_id:
+                return
+            self._add_landmine(human, tuple(human.pos))
+            self._spend(peer, human, uid)
+            return
         if did in HEAL_AMOUNTS:
             human.tally.add(tally.HP_PACK)
         elif did == ARMOR_UPGRADE_KIT:
             human.tally.add(tally.ITEM_COLLECT, 1, did)
-        self._consume(human, uid, count)
+        self._spend(peer, human, uid, count, counted_by_client=True)
         if did in HEAL_AMOUNTS:
             self._broadcast_action(human, ACTION_END, ACTION_USE_MEDKIT, 0)
         if did not in AMMO_IDS:
@@ -3824,10 +3963,6 @@ class MatchRoom:
                 self._spend_loadout(peer, human, uid)
             else:
                 self._spend(peer, human, uid)
-        if did == 1401:
-            x, z = origin[0], origin[2]
-            self._add_landmine(human, self._alloc_uid(), (x, self.terrain.ground(x, z), z))
-            return
         self._launch_projectile(human, did, origin, velocity)
 
     def _on_add_icewall(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
@@ -4002,25 +4137,24 @@ class MatchRoom:
         return False
 
     def _equip_item(self, p: Participant, slot_id: int, uid: int, did: int, runtime_val: int) -> None:
-        old_uid = next((u for s, _, u in p.equipments if s == slot_id), 0)
+        old_uid = p.worn_uid(slot_id)
+        self._keep_durability(p, slot_id)
         p.equipments = [e for e in p.equipments if e[0] != slot_id] + [(slot_id, did, uid)]
-        is_weapon = slot_id in WEAPON_SLOTS
-        ew = BinWriter()
-        ew.u32(p.player_id)
-        ew.u8(slot_id)
-        ew.u32(old_uid)
-        ew.u32(uid)
-        ew.u32(did)
-        ew.u32(runtime_val)
-        self._broadcast_rudp(RUDP_EQUIPMENT_CHANGED, ew.bytes())
+        self._announce_equipment(p, slot_id, old_uid, uid, did, runtime_val)
         if slot_id == SLOT_VEST:
             p.vest_durability = runtime_val or EQUIPMENT_DURABILITY.get(did, 0)
             self._sync_vars(p.rep_id, (REP_UINT64, PRI_VEST_DURABILITY, p.vest_durability))
         elif slot_id == SLOT_HELMET:
             p.helmet_durability = runtime_val or EQUIPMENT_DURABILITY.get(did, 0)
             self._sync_vars(p.rep_id, (REP_UINT64, PRI_HELMET_DURABILITY, p.helmet_durability))
-        elif is_weapon and (p.is_bot or p.item_on_hand not in p.inventory or p.inventory[p.item_on_hand][0] in BARE_HANDS):
+        elif old_uid and p.item_on_hand == old_uid:
             self.hold_item(p, uid)
+        elif slot_id in WEAPON_SLOTS and (p.is_bot or p.item_on_hand not in p.inventory or self._has_only_melee(p, slot_id)):
+            self.hold_item(p, uid)
+
+    def _has_only_melee(self, p: Participant, but_slot: int) -> bool:
+        guns = (SLOT_WEAPON_P1, SLOT_WEAPON_P2, SLOT_WEAPON_S1)
+        return p.slot_of(p.item_on_hand) == SLOT_WEAPON_M1 and not any(p.equipped(s) for s in guns if s != but_slot)
 
     def hold_item(self, p: Participant, uid: int) -> None:
         if p.item_on_hand == uid or uid not in p.inventory:
@@ -4050,7 +4184,17 @@ class MatchRoom:
         else:
             target.vest_durability = left
         self._sync_vars(target.rep_id, (REP_UINT64, var, left))
+        if left <= 0 and not self.spec["is_speed"]:
+            self._break_armor(target, SLOT_HELMET if hit_part == HIT_HEAD else SLOT_VEST)
         return dmg if already_reduced else max(1, dmg - absorbed)
+
+    def _break_armor(self, p: Participant, slot: int) -> None:
+        uid = p.worn_uid(slot)
+        self._clear_slot(p, slot)
+        p.inventory.pop(uid, None)
+        peer = self.peers.get(p.user_id)
+        if peer is not None:
+            self._confirm_left(peer, uid, 0, DROP_BROKEN)
 
     def _apply_damage(
         self,
@@ -4393,6 +4537,7 @@ class MatchRoom:
             lambda: self._step_knockdowns(now),
             lambda: self._step_projectiles(now),
             lambda: self._step_landmines(now),
+            lambda: self._step_missiles(dt),
             lambda: self._step_icewalls(now),
             lambda: self._step_energy(),
             lambda: self._step_loadouts(),
@@ -4447,7 +4592,7 @@ class MatchRoom:
     def _step_safe_zone(self, dt: float) -> None:
         if self.zone.step(self.elapsed):
             self._broadcast_rudp(RUDP_SAFE_ZONE_CHANGE, encode_safe_zone_span(self.zone.span()))
-        if self.zone.stage == 0 and not self.zone.shrinking:
+        if not self.zone.harmful:
             return
         dmg = self.zone.damage_due(dt, self.spec["player_max_hp"])
         if not dmg:
@@ -4707,15 +4852,22 @@ class MatchRoom:
         min_dmg: float,
         owner: Participant | None,
         weapon_did: int,
+        *,
+        core: float = 0.0,
     ) -> None:
         x, y, z = center
+
+        def falloff(gap: float) -> int:
+            return int(max_dmg + (min_dmg - max_dmg) * max(0.0, gap - core) / (radius - core))
+
         for wall_id, wall in list(self.icewalls.items()):
             if math.dist(wall["pos"], center) <= radius:
                 self.damage_icewall(wall_id, int(max_dmg * 0.5))
         for v in list(self.vehicles.values()):
             gap = math.dist(v.pos, center)
             if not v.is_dead and gap <= radius + 1.5:
-                self.damage_vehicle(v, int(max_dmg * (1.0 - 0.6 * min(1.0, gap / (radius + 1.5)))), owner, weapon_did)
+                dmg = falloff(min(gap, radius)) if core else int(max_dmg * (1.0 - 0.6 * min(1.0, gap / (radius + 1.5))))
+                self.damage_vehicle(v, dmg, owner, weapon_did)
         for zombie in list(self.zombies.values()):
             gap = math.dist(zombie.pos, center)
             if zombie.alive and gap <= radius:
@@ -4726,8 +4878,7 @@ class MatchRoom:
             gap = math.dist(p.pos, center)
             if gap > radius or (gap > 1.5 and self._blast_blocked(p, x, y, z)):
                 continue
-            dmg = max_dmg + (min_dmg - max_dmg) * gap / radius
-            self._apply_damage(owner, p, int(dmg), weapon_did, HIT_NONE)
+            self._apply_damage(owner, p, falloff(gap), weapon_did, HIT_NONE)
             if self.ended:
                 return
 
@@ -4737,42 +4888,70 @@ class MatchRoom:
         return not self.terrain.has_sight(x, y + 0.9, z, p.pos[0], p.pos[1] + 1.1, p.pos[2])
 
     def _step_landmines(self, now: float) -> None:
-        for uid, mine in list(self.landmines.items()):
-            if now >= mine["expires_at"]:
-                self._remove_landmine(uid, 0)
+        for mine in list(self.landmines.values()):
+            if mine.mine_id not in self.landmines or now < mine.armed_at:
                 continue
-            if now < mine["armed_at"]:
-                continue
-            for p in self.players.values():
-                if p.alive and p.team_id != mine["team"] and p.physx_state not in AIRBORNE_STATES and math.dist(p.pos, mine["pos"]) <= 2.2:
-                    self._remove_landmine(uid, 1)
-                    stats = self.cfg.projectiles[1401]
-                    self.blast(mine["pos"], stats.radius, stats.max_damage, stats.min_damage, self.players.get(mine["owner"]), 1401)
-                    break
+            if now >= mine.armed_at + LANDMINE_LIFE_S:
+                self._remove_landmine(mine)
+            elif self._runs_over(mine):
+                self._explode_landmine(mine)
+            elif not self._stands_on(mine):
+                mine.stepped_on_at = None
+            elif mine.stepped_on_at is None:
+                mine.stepped_on_at = now
+            elif now - mine.stepped_on_at >= LANDMINE_FUSE_S:
+                self._explode_landmine(mine)
             if self.ended:
                 return
 
-    def _encode_landmine(self, mine: dict) -> bytes:
+    def _stands_on(self, mine: Landmine) -> bool:
+        return any(
+            p.alive
+            and not p.vehicle_id
+            and (p is mine.owner or p.team_id != mine.owner.team_id)
+            and p.physx_state not in AIRBORNE_STATES
+            and math.dist(p.pos, mine.pos) <= LANDMINE_TRIGGER_RADIUS
+            for p in self.players.values()
+        )
+
+    def _runs_over(self, mine: Landmine) -> bool:
+        return any(
+            not v.is_dead
+            and math.dist(v.pos, mine.pos) <= LANDMINE_TRIGGER_RADIUS
+            and any(bot_ai.player_team_id(pid) != mine.owner.team_id for pid in v.seats if pid)
+            for v in self.vehicles.values()
+        )
+
+    def _damage_landmine(self, mine: Landmine, dmg: int) -> None:
+        mine.hp -= dmg
+        if mine.hp <= 0:
+            self._explode_landmine(mine)
+
+    def _explode_landmine(self, mine: Landmine) -> None:
+        self._remove_landmine(mine)
+        stats = self.cfg.projectiles[LANDMINE]
+        self.blast(mine.pos, stats.radius, stats.max_damage, stats.min_damage, mine.owner, LANDMINE)
+
+    def _encode_landmine(self, mine: Landmine) -> bytes:
         w = BinWriter()
-        w.u32(mine["owner"])
-        w.u32(mine["id"])
-        w.u32(1401)
+        w.u32(mine.owner.player_id)
+        w.u32(mine.mine_id)
+        w.u32(LANDMINE)
         w.u8(0)
-        w.f32(max(0.0, mine["expires_at"] - time.monotonic()))
-        w.vec3_pos(*mine["pos"])
+        w.f32(max(0.0, mine.armed_at - time.monotonic()))
+        w.vec3_pos(*mine.pos)
         return w.bytes()
 
-    def _add_landmine(self, owner: Participant, uid: int, pos: tuple[float, float, float]) -> None:
-        now = time.monotonic()
-        mine = {"id": uid, "owner": owner.player_id, "team": owner.team_id, "pos": pos, "armed_at": now + 2.0, "expires_at": now + 300.0}
-        self.landmines[uid] = mine
+    def _add_landmine(self, owner: Participant, pos: tuple[float, float, float]) -> None:
+        mine = Landmine(self._alloc_uid(), owner, pos, time.monotonic() + LANDMINE_ARM_S)
+        self.landmines[mine.mine_id] = mine
         self._broadcast_rudp(RUDP_LANDMINE_ADD, self._encode_landmine(mine))
 
-    def _remove_landmine(self, uid: int, state: int) -> None:
-        if self.landmines.pop(uid, None) is not None:
+    def _remove_landmine(self, mine: Landmine) -> None:
+        if self.landmines.pop(mine.mine_id, None) is not None:
             w = BinWriter()
-            w.u32(uid)
-            w.u8(state)
+            w.u32(mine.mine_id)
+            w.u8(LANDMINE_GONE)
             self._broadcast_rudp(RUDP_LANDMINE_DEL, w.bytes())
 
     def damage_vehicle(self, v: VehicleEntity, dmg: int, attacker: Participant | None, weapon_did: int) -> None:
@@ -4780,7 +4959,7 @@ class MatchRoom:
             return
         if attacker is not None and any(bot_ai.player_team_id(pid) == attacker.team_id for pid in v.seats):
             return
-        dealt = min(v.hp, dmg)
+        dealt = min(v.hp, v.kit.shielded(dmg))
         v.hp -= dealt
         if attacker is not None and v.seats:
             attacker.damage_dealt += dealt
@@ -4797,6 +4976,9 @@ class MatchRoom:
         vw.i32(weapon_did)
         vw.u32(0)
         self._broadcast_rudp(RUDP_VEHICLE_DEAD, vw.bytes())
+        for missile_id in v.kit.rack.values():
+            self._announce_missile_blast(missile_id, v.pos)
+        v.kit = carparts.CarKit()
         self.blast_cause = tally.KILL_VEHICLE_EXPLODE
         for rider in riders:
             self._leave_vehicle(rider)
@@ -4807,6 +4989,243 @@ class MatchRoom:
             if self.ended:
                 break
         self.blast_cause = 0
+
+    def _send_car_kits(self, peer: PeerTransport) -> None:
+        kits = [(v, v.kit.rows(self.elapsed)) for v in self.vehicles.values() if v.kit.items and not v.is_dead]
+        if not kits:
+            return
+        w = BinWriter()
+        w.i32(len(kits))
+        for v, rows in kits:
+            write_car_kit(w, v.vehicle_id, rows)
+        peer.send_msg(RUDP_VEHICLE_INIT_INVENTORY, w.bytes())
+        mounted = [self._mounted_row(v, rail, missile_id) for v, _rows in kits for rail, missile_id in v.kit.rack.items()]
+        if mounted:
+            peer.send_msg(RUDP_MISSILE_STATE_SYNC, encode_missile_states(mounted, self.tick_50hz()))
+
+    def _driven_car(self, human: Participant) -> VehicleEntity | None:
+        v = self.vehicles.get(human.vehicle_id)
+        return v if v is not None and not v.is_dead and v.driver() == human.player_id else None
+
+    def _on_vehicle_shape(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
+        vehicle_id, shape = r.u16(), r.u8()
+        if self._driven_car(human) is None or vehicle_id != human.vehicle_id:
+            return
+        w = BinWriter()
+        w.u16(vehicle_id)
+        w.u8(shape)
+        self._broadcast_rudp(RUDP_VEHICLE_CHANGE_SHAPE, w.bytes(), exclude_aid=human.user_id)
+
+    def _on_car_pickup(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
+        v = self._driven_car(human)
+        if r.u16() != human.vehicle_id or v is None:
+            return
+        r.u32()
+        it = self.pickups.get(r.u32())
+        if it is not None and self._within_reach(human, it.pos, CAR_PICKUP_REACH):
+            self.collect_part(v, human, it)
+
+    def wants_part(self, v: VehicleEntity, data_id: int) -> bool:
+        if data_id == carparts.REPAIR:
+            return v.hp < v.max_hp
+        slot = carparts.PART_SLOTS.get(data_id)
+        return data_id in carparts.PARTS and (slot is None or not v.kit.has(slot))
+
+    def collect_part(self, v: VehicleEntity, p: Participant, it: PickupItem) -> None:
+        if it.container_type != CONTAINER_INSTANT or not self.wants_part(v, it.data_id) or not self.pick_up(p, it):
+            return
+        if (it.pos[0], it.pos[2]) in self.part_spots:
+            delay = PART_RESPAWN_ZOMBIE_S if self.spec["has_zombies"] else PART_RESPAWN_S
+            self.part_respawns.append((self.elapsed + delay, it.pos[0], it.pos[2]))
+        kit, uid = v.kit, it.unique_id
+        if it.data_id == carparts.REPAIR:
+            self._announce_car_item(v, uid, it.data_id, 1)
+            self._announce_car_item_left(v, uid, 0)
+            self._repair_car(v, carparts.REPAIR_HP)
+        elif it.data_id in carparts.PART_SLOTS:
+            kit.fit(uid, it.data_id)
+            self._announce_car_item(v, uid, it.data_id, 1)
+            w = BinWriter()
+            w.u16(v.vehicle_id)
+            w.u8(carparts.PART_SLOTS[it.data_id])
+            w.u32(0)
+            w.u32(uid)
+            w.u32(it.data_id)
+            w.u32(0)
+            self._broadcast_rudp(RUDP_VEHICLE_EQUIPMENT_CHANGED, w.bytes())
+        else:
+            uid = kit.stack(uid, it.data_id, it.count)
+            self._announce_car_item(v, uid, it.data_id, kit.items[uid][1])
+        w = BinWriter()
+        w.vec3_pos(*it.pos)
+        w.u32(it.data_id)
+        w.u32(v.vehicle_id)
+        self._broadcast_rudp_near(RUDP_VEHICLE_PICKUP_SOUND, w.bytes(), it.pos[0], it.pos[2])
+
+    def _announce_car_item(self, v: VehicleEntity, uid: int, data_id: int, count: int) -> None:
+        w = BinWriter()
+        w.u16(v.vehicle_id)
+        w.u32(uid)
+        w.u32(data_id)
+        w.u32(count)
+        w.u32(0)
+        self._broadcast_rudp(RUDP_VEHICLE_PICKUP_INVENTORY, w.bytes())
+
+    def _announce_car_item_left(self, v: VehicleEntity, uid: int, left: int) -> None:
+        w = BinWriter()
+        w.u16(v.vehicle_id)
+        w.u32(uid)
+        w.u32(left)
+        self._broadcast_rudp(RUDP_VEHICLE_DROP_INVENTORY, w.bytes())
+
+    def _repair_car(self, v: VehicleEntity, amount: int) -> None:
+        v.hp = min(v.max_hp, v.hp + amount)
+        self._sync_vars(v.rep_id, (REP_UINT16, VPRI_CUR_HP, v.hp))
+
+    def _on_car_try_use(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
+        v = self._driven_car(human)
+        uid = r.u32()
+        if v is not None and v.kit.items.get(uid, (0, 0))[0] == carparts.REPAIR_KIT:
+            self.start_car_repair(v, human)
+
+    def start_car_repair(self, v: VehicleEntity, p: Participant) -> None:
+        v.kit.repair_started_at = self.elapsed
+        w = BinWriter()
+        w.u32(p.player_id)
+        w.u32(carparts.REPAIR_KIT)
+        w.u32(self.tick_ms())
+        self._broadcast_rudp(RUDP_VEHICLE_TRYUSE_INVENTORY, w.bytes(), exclude_aid=p.user_id)
+
+    def _on_car_cancel_use(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
+        v = self._driven_car(human)
+        if v is None or v.kit.repair_started_at is None:
+            return
+        v.kit.repair_started_at = None
+        w = BinWriter()
+        w.u32(human.player_id)
+        w.u32(carparts.REPAIR_KIT)
+        self._broadcast_rudp(RUDP_VEHICLE_CANCELUSE_INVENTORY, w.bytes(), exclude_aid=human.user_id)
+
+    def _on_car_use(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
+        v = self._driven_car(human)
+        if v is None:
+            return
+        data_id = v.kit.items.get(r.u32(), (0, 0))[0]
+        if data_id == carparts.REPAIR_KIT:
+            self.finish_car_repair(v)
+        elif data_id in carparts.COOLDOWN_S and v.kit.start(data_id, self.elapsed):
+            if data_id == carparts.JUMP and v.hp >= carparts.JUMP_MIN_HP:
+                self._repair_car(v, -carparts.JUMP_HP_COST)
+
+    def finish_car_repair(self, v: VehicleEntity) -> None:
+        started, uid = v.kit.repair_started_at, v.kit.uid_of(carparts.REPAIR_KIT)
+        if started is None or not uid or self.elapsed - started < carparts.REPAIR_KIT_S - 0.5:
+            return
+        v.kit.repair_started_at = None
+        self._announce_car_item_left(v, uid, v.kit.spend(uid))
+        self._repair_car(v, carparts.REPAIR_KIT_HP)
+
+    def _on_missile_fire(self, peer: PeerTransport, human: Participant, r: BinReader) -> None:
+        v = self._driven_car(human)
+        target_id, target_type, launcher, rail = r.u32(), r.u8(), r.u32(), r.u8()
+        pos, heading, velocity, aim = r.vec3_pos(), r.vec3(), r.vec3(), r.vec3_pos()
+        if v is None or launcher != v.kit.slots.get(carparts.SLOT_LAUNCHER) or math.dist(pos, v.pos) > CAR_PICKUP_REACH:
+            return
+        self.launch_missile(v, human, rail, pos, heading, math.hypot(*velocity), target_id, target_type, aim)
+
+    def launch_missile(
+        self,
+        v: VehicleEntity,
+        owner: Participant,
+        rail: int,
+        pos: tuple[float, float, float],
+        heading: tuple[float, float, float],
+        launch_speed: float,
+        target_id: int,
+        target_type: int,
+        aim: tuple[float, float, float],
+    ) -> None:
+        missile_id = v.kit.rack.pop(rail, None)
+        if missile_id is None:
+            return
+        uid = v.kit.uid_of(carparts.MISSILE)
+        self._announce_car_item_left(v, uid, v.kit.spend(uid))
+        v.kit.next_load_t = self.elapsed + carparts.RELOAD_S
+        self.missiles[missile_id] = carparts.Missile(
+            missile_id, owner.player_id, v.vehicle_id, list(pos), carparts.direction((0.0, 0.0, 0.0), heading),
+            min(carparts.TOP_SPEED, launch_speed), target_id, target_type, aim,
+        )
+
+    @staticmethod
+    def _mounted_row(v: VehicleEntity, rail: int, missile_id: int) -> tuple:
+        still = (0.0, 0.0, 0.0)
+        state = carparts.STATE_MOUNTED | rail
+        return missile_id, state, v.vehicle_id, carparts.TARGET_VEHICLE, carparts.FLIGHT_S, tuple(v.pos), (0.0, 0.0, 1.0), still
+
+    def _load_racks(self) -> None:
+        loaded = []
+        for v in self.vehicles.values():
+            rail = v.kit.free_rail()
+            if rail is None or v.is_dead or self.elapsed < v.kit.next_load_t:
+                continue
+            v.kit.rack[rail] = self._alloc_uid()
+            loaded.append(self._mounted_row(v, rail, v.kit.rack[rail]))
+        if loaded:
+            self._broadcast_rudp(RUDP_MISSILE_STATE_SYNC, encode_missile_states(loaded, self.tick_50hz()))
+
+    def _missile_goal(self, missile: carparts.Missile) -> tuple[float, float, float] | None:
+        for prey in (self.vehicles, self.zombies, self.players):
+            target = prey.get(missile.target_id)
+            if target is not None:
+                return target.pos[0], target.pos[1] + 0.8, target.pos[2]
+        if missile.target_id or math.dist(missile.pos, missile.aim) > carparts.LOCK_RANGE:
+            return None
+        return missile.aim
+
+    def _missile_hits(self, missile: carparts.Missile, before: tuple[float, float, float]) -> bool:
+        x, y, z = missile.pos
+        if missile.age >= carparts.FLIGHT_S or y <= self.terrain.ground(x, z) + 0.2:
+            return True
+        if any(
+            math.dist(v.pos, missile.pos) <= carparts.MISSILE_LENGTH + 1.0
+            for v in self.vehicles.values() if not v.is_dead and v.vehicle_id != missile.car_id
+        ):
+            return True
+        if any(math.dist(zombie.pos, missile.pos) <= carparts.MISSILE_LENGTH for zombie in self.zombies.values()):
+            return True
+        return not self.terrain.has_sight(*before, x, y, z)
+
+    def _announce_missile_blast(self, missile_id: int, pos) -> None:
+        w = BinWriter()
+        w.u32(missile_id)
+        w.u16(carparts.MISSILE_CONFIG_ID)
+        w.vec3_pos(*pos)
+        self._broadcast_rudp(RUDP_MISSILE_EXPLODE, w.bytes())
+
+    def _step_missiles(self, dt: float) -> None:
+        if not self.spec["is_speed"]:
+            return
+        self._load_racks()
+        flying = []
+        for missile in list(self.missiles.values()):
+            before = tuple(missile.pos)
+            missile.fly(self._missile_goal(missile), dt)
+            if self._missile_hits(missile, before):
+                del self.missiles[missile.missile_id]
+                self._announce_missile_blast(missile.missile_id, missile.pos)
+                self.blast(
+                    tuple(missile.pos), carparts.BLAST_RADIUS, carparts.CORE_DAMAGE, carparts.EDGE_DAMAGE,
+                    self.players.get(missile.owner_id), 0, core=carparts.CORE_RADIUS,
+                )
+                if self.ended:
+                    return
+                continue
+            flying.append((
+                missile.missile_id, 0, missile.target_id, missile.target_type, carparts.FLIGHT_S - missile.age,
+                tuple(missile.pos), missile.heading, missile.velocity,
+            ))
+        if flying:
+            self._broadcast_rudp(RUDP_MISSILE_STATE_SYNC, encode_missile_states(flying, self.tick_50hz()), reliable=False)
 
     def pick_up(self, p: Participant, it: PickupItem) -> bool:
         if it.bounty_owner not in (0, p.player_id) or self.pickups.pop(it.unique_id) is None:
@@ -5006,12 +5425,11 @@ class MatchRoom:
         pos = (z.pos[0], self.terrain.ground(z.pos[0], z.pos[2]), z.pos[2])
         if self.spec["is_speed"]:
             if random.random() < 0.6:
-                did, count = self.cfg.loot.speed_item()
-                self._place_drop(PickupItem(self._alloc_uid(), did, count, pos, runtime_value=self._runtime_value(did)))
+                self._drop_container(CONTAINER_INSTANT, pos, [carparts.random_part()])
         elif z.ai_type == AI_BOSS_TYRANT:
             self._drop_container(CONTAINER_AIRDROP, pos, self.cfg.loot.airdrop())
-        elif random.random() < 0.35:
-            for did, count in self.cfg.loot.roll(random.choice(("ammo", "heal", "throwable", "gloo")), 0.1)[:1]:
+        else:
+            for did, count in self.cfg.loot.roll(random.choice(ZOMBIE_DROPS), 0.1):
                 self._place_drop(PickupItem(self._alloc_uid(), did, count, pos, runtime_value=self._runtime_value(did)))
         del self.zombies[z.ai_id]
 
@@ -5021,12 +5439,12 @@ class MatchRoom:
         if self.elapsed >= self.next_zombie_wave_t and len(self.zombies) < 24:
             self.next_zombie_wave_t = self.elapsed + 30.0
             rows = [
-                (z.ai_id, tuple(z.pos), (0.0, z.rot_y, 0.0), z.ai_type, PHYSX_WALKING, 99)
+                (z.ai_id, tuple(z.pos), z.facing, z.ai_type, PHYSX_WALKING, 99)
                 for z in self._spawn_zombie_wave(8)
             ]
             if rows:
                 self._broadcast_rudp(RUDP_AI_CREATE_BATCH, encode_ai_create_batch(rows))
-        prey = [p for p in self.players.values() if p.fighting_fit and p.physx_state in (PHYSX_WALKING, PHYSX_SWIMMING)]
+        prey = [p for p in self.players.values() if p.fighting_fit and p.physx_state not in AIRBORNE_STATES]
         states = []
         for z in list(self.zombies.values()):
             target = min(prey, key=lambda q: math.dist(q.pos, z.pos), default=None)
@@ -5035,9 +5453,11 @@ class MatchRoom:
                 if self.ended:
                     return
             if z.alive:
-                states.append((z.ai_id, tuple(z.pos), (0.0, z.rot_y, 0.0), PHYSX_WALKING))
+                states.append((z.ai_id, tuple(z.pos), z.facing, PHYSX_WALKING))
         if states:
-            self._broadcast_rudp(UDP_AI_STATE_SYNC, encode_ai_states(states[:30], self.tick_50hz()), reliable=False)
+            tick = self.tick_50hz()
+            for i in range(0, len(states), 30):
+                self._broadcast_rudp(UDP_AI_STATE_SYNC, encode_ai_states(states[i:i + 30], tick), reliable=False)
 
     def _spawn_pets(self) -> None:
         for p in self.players.values():
@@ -5089,28 +5509,38 @@ class MatchRoom:
             pet.perform(action, self.elapsed)
 
     def _step_zombie(self, z: ZombieEntity, target: Participant, dt: float) -> None:
-        dx, dz = target.pos[0] - z.pos[0], target.pos[2] - z.pos[2]
-        dist = math.hypot(dx, dz)
+        dist = math.hypot(target.pos[0] - z.pos[0], target.pos[2] - z.pos[2])
+        reach = ZOMBIE_REACH_CAR if target.vehicle_id else ZOMBIE_REACH
         z.next_attack_t -= dt
+        if z.strike_at is not None:
+            if self.elapsed >= z.strike_at:
+                z.strike_at = None
+                if dist <= reach + ZOMBIE_REACH_SLACK and abs(target.pos[1] - z.pos[1]) <= 2.0:
+                    self._land_zombie_hit(z, target)
+            return
         if dist > ZOMBIE_SENSE_RANGE:
             return
-        if dist > 2.0:
+        if dist > reach:
             self._walk_zombie(z, target, dist, dt)
             return
         if abs(target.pos[1] - z.pos[1]) > 2.0:
             return
+        z.rot_y = bot_ai.heading(z.pos[0], z.pos[2], target.pos[0], target.pos[2])
         if z.ai_type == AI_ZOMBIE_EXPLOSIVE:
             self._kill_zombie(z, None, 0, HIT_BODY)
             self.zombies.pop(z.ai_id, None)
             self.blast(tuple(z.pos), 4.0, 60.0, 20.0, None, 0)
         elif z.next_attack_t <= 0.0:
-            z.next_attack_t = 1.6
+            z.next_attack_t = ZOMBIE_ATTACK_EVERY_S
+            z.strike_at = self.elapsed + AI_ATTACK_MS / 2000.0
             self._show_zombie_attack(z, target)
-            dmg = 40 if z.ai_type == AI_BOSS_TYRANT else 14
-            if target.vehicle_id:
-                self.damage_vehicle(self.vehicles[target.vehicle_id], dmg, None, 0)
-            else:
-                self._apply_damage(None, target, dmg, 0, HIT_BODY)
+
+    def _land_zombie_hit(self, z: ZombieEntity, target: Participant) -> None:
+        dmg = 40 if z.ai_type == AI_BOSS_TYRANT else 14
+        if target.vehicle_id:
+            self.damage_vehicle(self.vehicles[target.vehicle_id], dmg, None, 0)
+        else:
+            self._apply_damage(None, target, dmg, 0, HIT_BODY)
 
     def _show_zombie_attack(self, z: ZombieEntity, target: Participant) -> None:
         now_ms = self.tick_ms()
@@ -5153,7 +5583,7 @@ class MatchRoom:
         length = max(0.01, math.hypot(dx, dz))
         z.path_id += 1
         move = encode_sync_ai_move(
-            z.ai_id, PHYSX_WALKING, tuple(z.pos), (0.0, z.rot_y, 0.0),
+            z.ai_id, PHYSX_WALKING, tuple(z.pos), z.facing,
             (dx / length, dz / length), int(speed * 100), now_ms, z.path_id, nodes,
         )
         self._broadcast_rudp(UDP_SYNC_AI_MOVE, move, reliable=False)
@@ -5162,18 +5592,14 @@ class MatchRoom:
         if not self.spec["is_speed"]:
             self._step_airdrops()
             self._step_danger_zone()
-        elif self.elapsed >= self.next_speed_item_t:
-            self.next_speed_item_t = self.elapsed + 15.0
-            self._refresh_speed_items()
+        else:
+            self._respawn_parts()
 
-    def _refresh_speed_items(self) -> None:
-        cx, cz = self.zone.outer_center
-        points = [p for p in self.spec["vehicle_points"] if math.hypot(p[0] - cx, p[2] - cz) < self.zone.outer_radius]
-        if len(self.pickups) >= 220 or not points:
-            return
-        for x, _y, z in random.sample(points, min(6, len(points))):
-            if next(self.pickups.near(x, z, 4.0), None) is None:
-                self._drop_container(CONTAINER_NORMAL, (x, self.terrain.ground(x, z), z), [self.cfg.loot.speed_item()])
+    def _respawn_parts(self) -> None:
+        while self.part_respawns and self.part_respawns[0][0] <= self.elapsed:
+            _due, x, z = self.part_respawns.pop(0)
+            if not self.zone.is_outside(x, z):
+                self._drop_container(CONTAINER_INSTANT, (x, self.terrain.ground(x, z), z), [carparts.random_part()])
 
     def _airdrop_spot(self) -> tuple[float, float] | None:
         reach = max(20.0, min(500.0, self.zone.inner_radius * 0.8))

@@ -77,5 +77,13 @@ def heading(from_x: float, from_z: float, to_x: float, to_z: float) -> float:
     return math.degrees(math.atan2(to_x - from_x, to_z - from_z)) % 360.0
 
 
+def turn_body(p, wanted: float, limit: float) -> float:
+    gap = (wanted - p.rot[1] + 180.0) % 360.0 - 180.0
+    yaw = (p.rot[1] + max(-limit, min(limit, gap))) % 360.0
+    p.rot = [0.0, yaw, 0.0]
+    p.aim_xz = yaw
+    return turn_gap(yaw, wanted)
+
+
 def turn_gap(a: float, b: float) -> float:
     return abs((b - a + 180.0) % 360.0 - 180.0)

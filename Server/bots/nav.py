@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from .common import DASH_SPEED, POSE_DASHING, POSE_STANDING, RUN_SPEED, heading
+from .common import DASH_SPEED, POSE_DASHING, POSE_STANDING, RUN_SPEED, heading, turn_body
 
 if TYPE_CHECKING:
     from battle import MatchRoom, Participant
@@ -13,6 +13,7 @@ ARRIVE = 0.45
 PATHS_PER_TICK = 8
 PATH_NODES = 2200
 WALL_DETOUR = 2.1
+WALK_TURN_RATE = 540.0
 
 
 def follow_path(
@@ -100,7 +101,7 @@ def walk_to(
     dt: float,
     *,
     dash: bool = True,
-    face: float | None = None,
+    keep_facing: bool = False,
 ) -> bool:
     x, z = p.pos[0], p.pos[2]
     if math.hypot(goal[0] - x, goal[1] - z) <= ARRIVE:
@@ -127,8 +128,8 @@ def walk_to(
         return False
     place(room, p, nx, nz, dt)
     p.physx_pose = POSE_DASHING if dash else POSE_STANDING
-    p.rot = [0.0, yaw if face is None else face, 0.0]
-    p.aim_xz = p.rot[1]
+    if not keep_facing:
+        turn_body(p, yaw, WALK_TURN_RATE * dt)
     mind.note_progress(now, nx, nz)
     return False
 

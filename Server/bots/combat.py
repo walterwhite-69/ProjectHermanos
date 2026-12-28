@@ -11,7 +11,7 @@ from .common import (
     RUN_SPEED,
     flat_distance,
     heading,
-    turn_gap,
+    turn_body,
 )
 from .cover import find_cover, find_peek, hidden_from
 from .mind import BotMind, Contact
@@ -44,17 +44,7 @@ def cease_fire(room: MatchRoom, p: Participant, mind: BotMind) -> None:
 
 
 def face_towards(p: Participant, mind: BotMind, x: float, z: float, dt: float) -> float:
-    wanted = heading(p.pos[0], p.pos[2], x, z)
-    gap = turn_gap(p.rot[1], wanted)
-    step = mind.skill.turn_rate * dt
-    if gap <= step:
-        yaw = wanted
-    else:
-        clockwise = (wanted - p.rot[1]) % 360.0 < 180.0
-        yaw = (p.rot[1] + (step if clockwise else -step)) % 360.0
-    p.rot = [0.0, yaw, 0.0]
-    p.aim_xz = yaw
-    return turn_gap(yaw, wanted)
+    return turn_body(p, heading(p.pos[0], p.pos[2], x, z), mind.skill.turn_rate * dt)
 
 
 def begin_reload(room: MatchRoom, p: Participant, mind: BotMind, did: int, uid: int) -> bool:
@@ -145,7 +135,7 @@ def fight(room: MatchRoom, p: Participant, mind: BotMind, contact: Contact, dt: 
     _move(room, p, mind, contact, gap, REACH[CLASS_OF[gun[0]]], dt)
     if mind.heal_until:
         return
-    aim_gap = face_towards(p, mind, contact.pos[0], contact.pos[2], dt) if contact.visible or not mind.path else 180.0
+    aim_gap = face_towards(p, mind, contact.pos[0], contact.pos[2], dt) if contact.visible or not mind.path or mind.tactic == "peek" else 180.0
     if _maybe_throw(room, p, mind, contact, gap):
         return
     if step_reload(room, p, mind):
@@ -239,14 +229,13 @@ def _choose_tactic(room: MatchRoom, p: Participant, mind: BotMind, contact: Cont
 
 def _move(room: MatchRoom, p: Participant, mind: BotMind, contact: Contact, gap: float, reach: float, dt: float) -> None:
     threat = contact.pos
-    face = heading(p.pos[0], p.pos[2], threat[0], threat[2])
     if mind.tactic == "recover":
         _recover(room, p, mind, threat, dt)
     elif mind.tactic == "peek":
-        _peek_and_hide(room, p, mind, threat, face, dt)
+        _peek_and_hide(room, p, mind, dt)
     elif mind.tactic == "push":
         if gap > max(mind.style.engage_min, 3.0) or not contact.visible:
-            walk_to(room, p, mind, (threat[0], threat[2]), dt, dash=not contact.visible, face=face if contact.visible else None)
+            walk_to(room, p, mind, (threat[0], threat[2]), dt, dash=not contact.visible, keep_facing=contact.visible)
             if not contact.visible and gap < 3.0:
                 mind.contacts.pop(mind.last_target, None)
         else:
@@ -271,7 +260,7 @@ def _recover(room: MatchRoom, p: Participant, mind: BotMind, threat, dt: float) 
         mind.tactic_until = min(mind.tactic_until, room.elapsed + 0.5)
 
 
-def _peek_and_hide(room: MatchRoom, p: Participant, mind: BotMind, threat, face: float, dt: float) -> None:
+def _peek_and_hide(room: MatchRoom, p: Participant, mind: BotMind, dt: float) -> None:
     now = room.elapsed
     if mind.cover is None or mind.peek is None:
         mind.tactic_until = now
@@ -282,7 +271,7 @@ def _peek_and_hide(room: MatchRoom, p: Participant, mind: BotMind, threat, face:
     if mind.peeking and (now - mind.last_hurt < 0.35 or mind.reload_until):
         mind.peeking = False
         mind.phase_until = now + random.uniform(0.9, 1.7)
-    walk_to(room, p, mind, mind.peek if mind.peeking else mind.cover, dt, dash=False, face=face)
+    walk_to(room, p, mind, mind.peek if mind.peeking else mind.cover, dt, dash=False, keep_facing=True)
 
 
 def _strafe(room: MatchRoom, p: Participant, mind: BotMind, threat, gap: float, reach: float, dt: float) -> None:

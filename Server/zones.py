@@ -54,8 +54,16 @@ def pick_zone_center(
 
 class SafeZone:
 
-    def __init__(self, stages: list[tuple[int, int, int, int]], center: tuple[float, float], terrain: MapData) -> None:
+    def __init__(
+        self,
+        stages: list[tuple[int, int, int, int]],
+        center: tuple[float, float],
+        terrain: MapData,
+        *,
+        closed_from_start: bool = False,
+    ) -> None:
         self.stages = stages
+        self.closed_from_start = closed_from_start
         self.terrain = terrain
         self.stage = 0
         self.shrinking = False
@@ -71,16 +79,23 @@ class SafeZone:
     def finished(self) -> bool:
         return self.stage >= len(self.stages)
 
+    @property
+    def harmful(self) -> bool:
+        return self.closed_from_start or self.stage > 0 or self.shrinking
+
+    def _shown_stage(self, stage: int) -> int:
+        return stage + 1 if self.closed_from_start else stage
+
     def span(self) -> ZoneSpan:
         if self.finished:
             end = int(self.start_s * 1000)
             here = (self.outer_center[0], self.outer_center[1])
-            return ZoneSpan(len(self.stages) - 1, here, int(self.outer_radius), here, int(self.outer_radius), SPAN_WAITING, end, end)
+            return ZoneSpan(self._shown_stage(len(self.stages) - 1), here, int(self.outer_radius), here, int(self.outer_radius), SPAN_WAITING, end, end)
         wait_s, shrink_s, start_radius, _end = self.stages[self.stage]
         start = int(round(self.start_s * 1000))
         length = (shrink_s if self.shrinking else wait_s) * 1000
         return ZoneSpan(
-            self.stage,
+            self._shown_stage(self.stage),
             self._from_center,
             int(start_radius),
             (self.inner_center[0], self.inner_center[1]),
