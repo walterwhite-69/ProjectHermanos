@@ -4,6 +4,8 @@ A self-hosted private server, side-by-side Android client (`com.freefire.project
 
 ---
 
+## Note: Download only from the releases, don't download from anywhere else! Beware of skidders.
+
 ## Table of Contents
 
 - [Project Structure](#project-structure)
