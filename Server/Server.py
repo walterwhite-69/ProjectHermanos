@@ -136,7 +136,7 @@ PROJECT_HERMANOS_AUTH_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Project Hermanos</title>
+<title>Project Hermanos by Walter</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
 html,body{height:100%;background:#070b12;color:#eef2f7;overflow:hidden}
@@ -178,8 +178,8 @@ input:focus{border-color:#ffb300;box-shadow:0 0 0 3px rgba(255,179,0,.16)}
         <svg viewBox="0 0 24 24"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 10.99h6c-.53 3.72-2.89 7.05-6 8.11V13H6V6.3l6-2.25v8.94z"/></svg>
       </div>
       <div>
-        <div class="title">PROJECT HERMANOS</div>
-        <div class="sub">Account Portal</div>
+        <div class="title">PROJECT HERMANOS BY WALTER</div>
+        <div class="sub">https://github.com/walterwhite-69/projecthermanos</div>
       </div>
     </div>
     <span class="badge">ASIA</span>
