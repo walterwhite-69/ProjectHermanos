@@ -4,7 +4,7 @@ A self-hosted private server, side-by-side Android client (`com.freefire.project
 
 ---
 
-## Note: Download only from the releases, don't download from anywhere else! Beware of skidders.
+## Note: Download only from the releases, don't download from anywhere else!. Project Hermanos does NOT have an official discord server. If you see any, probably a skid. Beware of skidders.
 
 ## Table of Contents
 
